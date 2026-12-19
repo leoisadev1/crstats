@@ -50,6 +50,7 @@ export default function Onboarding() {
 	const [error, setError] = useState("");
 	const router = useRouter();
 	const slideAnim = useRef(new Animated.Value(0)).current;
+	const verificationId = useRef(0);
 	const verifyPlayer = useAction(api.clashRoyale.verifyPlayerTag);
 	const { startSSOFlow } = useSSO();
 
@@ -85,12 +86,14 @@ export default function Onboarding() {
 				return;
 			}
 
-			// Verify player tag with backend
+			// Ignore completions after Back or a newer submission.
+			const requestId = ++verificationId.current;
 			setLoading(true);
 			setError("");
 			try {
 				// Call backend Convex action
 				const data = await verifyPlayer({ playerTag: playerTag.trim() });
+				if (requestId !== verificationId.current) return;
 
 				// Normalize player tag (add # if not present)
 				let normalizedTag = playerTag.trim().toUpperCase();
@@ -98,11 +101,13 @@ export default function Onboarding() {
 					normalizedTag = "#" + normalizedTag;
 				}
 
-				setPlayerData(data);
 				await AsyncStorage.setItem("playerTag", normalizedTag);
+				if (requestId !== verificationId.current) return;
+				setPlayerData(data);
 				setError("");
 				setLoading(false);
 			} catch (err) {
+				if (requestId !== verificationId.current) return;
 				console.error("Player verification error:", err);
 				setError(err instanceof Error ? err.message : "Failed to verify player tag. Please try again.");
 				setLoading(false);
@@ -157,6 +162,11 @@ export default function Onboarding() {
 
 	const handleBack = () => {
 		if (currentStep > 0) {
+			if (STEPS[currentStep].id === "player-tag") {
+				verificationId.current++;
+				setLoading(false);
+			}
+
 			// Clear error when going back
 			setError("");
 
