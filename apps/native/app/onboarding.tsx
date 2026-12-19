@@ -50,19 +50,26 @@ export default function Onboarding() {
 	const [error, setError] = useState("");
 	const router = useRouter();
 	const slideAnim = useRef(new Animated.Value(0)).current;
-	const verificationId = useRef(0);
+	const navigationId = useRef(0);
+	const transition = useRef<"sliding" | "saving" | null>(null);
 	const verifyPlayer = useAction(api.clashRoyale.verifyPlayerTag);
 	const { startSSOFlow } = useSSO();
 
 	const animateToNextStep = (nextStep: number) => {
+		const slideId = ++navigationId.current;
+		transition.current = "sliding";
 		// Slide current content to the left
 		Animated.timing(slideAnim, {
 			toValue: -SCREEN_WIDTH,
 			duration: 300,
 			easing: Easing.in(Easing.ease),
 			useNativeDriver: true,
-		}).start(() => {
-			// Update step
+		}).start(({ finished }) => {
+			if (slideId !== navigationId.current) return;
+			if (!finished) {
+				transition.current = null;
+				return;
+			}
 			setCurrentStep(nextStep);
 			// Reset position to right side (off-screen)
 			slideAnim.setValue(SCREEN_WIDTH);
@@ -72,11 +79,14 @@ export default function Onboarding() {
 				duration: 400,
 				easing: Easing.out(Easing.cubic),
 				useNativeDriver: true,
-			}).start();
+			}).start(() => {
+				if (slideId === navigationId.current) transition.current = null;
+			});
 		});
 	};
 
 	const handleNext = async () => {
+		if (transition.current || loading) return;
 		const step = STEPS[currentStep];
 
 		// Validate and verify player tag if on that step
@@ -87,13 +97,13 @@ export default function Onboarding() {
 			}
 
 			// Ignore completions after Back or a newer submission.
-			const requestId = ++verificationId.current;
+			const requestId = ++navigationId.current;
 			setLoading(true);
 			setError("");
 			try {
 				// Call backend Convex action
 				const data = await verifyPlayer({ playerTag: playerTag.trim() });
-				if (requestId !== verificationId.current) return;
+				if (requestId !== navigationId.current) return;
 
 				// Normalize player tag (add # if not present)
 				let normalizedTag = playerTag.trim().toUpperCase();
@@ -101,17 +111,32 @@ export default function Onboarding() {
 					normalizedTag = "#" + normalizedTag;
 				}
 
-				await AsyncStorage.setItem("playerTag", normalizedTag);
-				if (requestId !== verificationId.current) return;
-				setPlayerData(data);
+				setPlayerData({ ...data, tag: normalizedTag });
 				setError("");
 				setLoading(false);
 			} catch (err) {
-				if (requestId !== verificationId.current) return;
+				if (requestId !== navigationId.current) return;
 				console.error("Player verification error:", err);
 				setError(err instanceof Error ? err.message : "Failed to verify player tag. Please try again.");
 				setLoading(false);
 				return;
+			}
+		}
+
+		// Home should only see a tag after the user confirms the displayed account.
+		if (step.id === "verify-player") {
+			if (!playerData) return;
+			transition.current = "saving";
+			setLoading(true);
+			setError("");
+			try {
+				await AsyncStorage.setItem("playerTag", playerData.tag);
+			} catch {
+				setError("Could not save your player tag. Please try again.");
+				return;
+			} finally {
+				transition.current = null;
+				setLoading(false);
 			}
 		}
 
@@ -123,6 +148,7 @@ export default function Onboarding() {
 	};
 
 	const handleGoogleSignIn = async () => {
+		if (transition.current) return;
 		setLoading(true);
 		setError("");
 		try {
@@ -161,9 +187,9 @@ export default function Onboarding() {
 	};
 
 	const handleBack = () => {
+		if (transition.current === "saving") return;
 		if (currentStep > 0) {
 			if (STEPS[currentStep].id === "player-tag") {
-				verificationId.current++;
 				setLoading(false);
 			}
 
@@ -373,7 +399,7 @@ export default function Onboarding() {
 							)}
 
 							{/* Error Display */}
-							{error && step.id === "login" && (
+							{error && (step.id === "login" || step.id === "verify-player") && (
 								<View className="w-full mb-4">
 									<Text className="text-destructive text-center">{error}</Text>
 								</View>
@@ -403,7 +429,7 @@ export default function Onboarding() {
 							className="w-full"
 						>
 							{loading
-								? (step.id === "player-tag" ? "Verifying..." : "Signing in...")
+								? (step.id === "player-tag" ? "Verifying..." : step.id === "verify-player" ? "Saving..." : "Signing in...")
 								: (step.id === "login" ? "Sign in with Google" : "Continue")
 							}
 						</Button>
